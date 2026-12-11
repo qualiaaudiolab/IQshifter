@@ -1,0 +1,68 @@
+name: Build and release Windows exe
+
+# Pushing a tag like v1.0.0 builds IQShifter.exe on Windows, checks that the
+# built exe actually runs (headless self-test), and publishes a GitHub Release
+# with a downloadable zip.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-build.txt
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements-build.txt
+
+      - name: Check tag matches app version
+        shell: bash
+        run: |
+          APP_VERSION=$(python -c "import re;print(re.search(r'__version__ = \"(.+?)\"', open('iq_shifter_gui.py').read()).group(1))")
+          if [ "v$APP_VERSION" != "${GITHUB_REF_NAME}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match __version__ v$APP_VERSION in iq_shifter_gui.py"
+            exit 1
+          fi
+
+      - name: Build exe
+        run: >
+          pyinstaller --noconfirm --onefile --windowed
+          --name IQShifter
+          --icon assets/iqshifter.ico
+          --add-data "assets/iqshifter.ico;assets"
+          --collect-all scipy
+          iq_shifter_gui.py
+
+      - name: Self-test the built exe
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\IQShifter.exe -ArgumentList "--selftest","selftest.txt" -Wait -PassThru
+          Get-Content selftest.txt
+          if ($p.ExitCode -ne 0) { exit 1 }
+
+      - name: Package zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path package | Out-Null
+          Copy-Item dist\IQShifter.exe package\
+          Copy-Item README.md package\
+          Compress-Archive -Path package\* -DestinationPath "IQShifter-${{ github.ref_name }}-windows.zip"
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" "IQShifter-${GITHUB_REF_NAME}-windows.zip" \
+            --title "IQ Shifter ${GITHUB_REF_NAME}" \
+            --generate-notes
